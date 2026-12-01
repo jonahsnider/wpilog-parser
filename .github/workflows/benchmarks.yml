@@ -21,7 +21,7 @@ jobs:
           node-version: '26.x'
           cache: true
       - name: Run benchmarks
-        uses: CodSpeedHQ/action@v5.8.0
+        uses: CodSpeedHQ/action@v5.8.1
         with:
           run: vp run bench
           mode: 'simulation'

@@ -16,7 +16,7 @@ workflows:
         - 'voidzero-dev/setup-vp@v1.22.0'
     '.github/workflows/release-please.yml':
         - 'actions/checkout@v7.0.1'
-        - 'googleapis/release-please-action@v5.0.0'
+        - 'googleapis/release-please-action@v5.0.1'
         - 'voidzero-dev/setup-vp@v1.22.0'
 dependencies:
     'actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7':
@@ -47,9 +47,9 @@ dependencies:
         uses:
             - 'actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7'
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
-    'googleapis/release-please-action@v5.0.0':
-        ref: 'v5.0.0'
-        commit: 'sha1-45996ed1f6d02564a971a2fa1b5860e934307cf7'
+    'googleapis/release-please-action@v5.0.1':
+        ref: 'v5.0.1'
+        commit: 'sha1-21a2b05a5faf3c5fea4996318c611f7d506ce848'
         owner_id: 16785467
         repo_id: 262236530
     'voidzero-dev/setup-vp@v1.22.0':

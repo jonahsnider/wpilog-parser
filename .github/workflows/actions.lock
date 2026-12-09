@@ -6,18 +6,18 @@ workflows:
     '.github/workflows/autofix.yml':
         - 'actions/checkout@v7.0.1'
         - 'autofix-ci/action@v1.3.4'
-        - 'voidzero-dev/setup-vp@v1.22.0'
+        - 'voidzero-dev/setup-vp@v1.22.1'
     '.github/workflows/benchmarks.yml':
         - 'actions/checkout@v7.0.1'
         - 'codspeedhq/action@v5.8.1'
-        - 'voidzero-dev/setup-vp@v1.22.0'
+        - 'voidzero-dev/setup-vp@v1.22.1'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
-        - 'voidzero-dev/setup-vp@v1.22.0'
+        - 'voidzero-dev/setup-vp@v1.22.1'
     '.github/workflows/release-please.yml':
         - 'actions/checkout@v7.0.1'
         - 'googleapis/release-please-action@v5.0.1'
-        - 'voidzero-dev/setup-vp@v1.22.0'
+        - 'voidzero-dev/setup-vp@v1.22.1'
 dependencies:
     'actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7':
         ref: 'v5.0.4'
@@ -52,8 +52,8 @@ dependencies:
         commit: 'sha1-21a2b05a5faf3c5fea4996318c611f7d506ce848'
         owner_id: 16785467
         repo_id: 262236530
-    'voidzero-dev/setup-vp@v1.22.0':
-        ref: 'v1.22.0'
-        commit: 'sha1-cab1ab9eaff52d4857875f4f2c016e36af8f2c76'
+    'voidzero-dev/setup-vp@v1.22.1':
+        ref: 'v1.22.1'
+        commit: 'sha1-12ac3887d08942687c0a9b09c59b320aacd7bf11'
         owner_id: 149750581
         repo_id: 1133264797

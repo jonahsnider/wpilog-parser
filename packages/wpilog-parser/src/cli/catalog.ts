@@ -3,7 +3,7 @@ import { encode as encodeAsToon } from '@toon-format/toon';
 import { Diagnostic } from 'nostics';
 import { catalogEntries, type CatalogEntry } from '../catalog.ts';
 import { diagnostics } from '../diagnostics.ts';
-import { readRecords } from '../read-records.ts';
+import { readControlRecordPayload, RecordCursor, type ReadRecord } from '../read-records.ts';
 
 export type CatalogFormat = 'toon' | 'json' | 'jsonl' | 'ndjson' | 'csv';
 
@@ -13,6 +13,19 @@ export type CatalogOutputOptions = {
 	ndjson?: boolean;
 	csv?: boolean;
 };
+
+function* controlRecords(bytes: Uint8Array): Generator<ReadRecord> {
+	const cursor = RecordCursor.open(bytes);
+	while (cursor.next()) {
+		if (cursor.entryId !== 0) continue;
+		yield {
+			kind: 'control',
+			entryId: 0,
+			timestamp: cursor.timestamp,
+			payload: readControlRecordPayload(cursor.getPayload()),
+		};
+	}
+}
 
 export async function catalogFile(filePath: string): Promise<CatalogEntry[]> {
 	let bytes: Buffer<ArrayBuffer>;
@@ -27,7 +40,7 @@ export async function catalogFile(filePath: string): Promise<CatalogEntry[]> {
 	}
 
 	try {
-		return Array.from(catalogEntries(readRecords(bytes)));
+		return Array.from(catalogEntries(controlRecords(bytes)));
 	} catch (error) {
 		if (error instanceof Diagnostic) {
 			error.sources = [filePath, ...(error.sources ?? [])];
@@ -46,8 +59,7 @@ export function selectCatalogFormat(options: CatalogOutputOptions): CatalogForma
 	return selected[0] ?? 'toon';
 }
 
-function escapeCsv(value: string | number): string {
-	const text = String(value);
+function escapeCsv(text: string): string {
 	if (/[",\r\n]/.test(text)) {
 		return `"${text.replaceAll('"', '""')}"`;
 	}
@@ -64,12 +76,23 @@ export function formatCatalog(entries: CatalogEntry[], format: CatalogFormat = '
 		case 'jsonl':
 		case 'ndjson':
 			return entries.map((entry) => JSON.stringify(entry)).join('\n');
-		case 'csv':
+		case 'csv': {
+			const escaped = new Map<string, string>();
+			const escapeRepeated = (text: string): string => {
+				let cell = escaped.get(text);
+				if (cell === undefined) {
+					cell = escapeCsv(text);
+					escaped.set(text, cell);
+				}
+				return cell;
+			};
 			return [
 				'entryId,name,type,metadata',
-				...entries.map((entry) =>
-					[entry.entryId, entry.name, entry.type, entry.metadata].map((value) => escapeCsv(value)).join(','),
+				...entries.map(
+					({ entryId, name, type, metadata }) =>
+						`${entryId},${escapeCsv(name)},${escapeRepeated(type)},${escapeRepeated(metadata)}`,
 				),
 			].join('\n');
+		}
 	}
 }

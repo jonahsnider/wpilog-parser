@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.5.1](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.5.0...wpilog-parser-v4.5.1) (2026-12-11)
+
+
+### Performance Improvements
+
+* speed up WPILOG catalog scans and CSV formatting ([58bc992](https://github.com/jonahsnider/wpilog-parser/commit/58bc992d9fac9f83455dc1f64a4fcff45ef6877f))
+
 ## [4.5.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.4.1...wpilog-parser-v4.5.0) (2026-11-28)
 
 

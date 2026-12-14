@@ -84,7 +84,10 @@ export type DataLogInput = Uint8Array | ArrayBuffer;
 // @public
 export type DataLogPreview = Omit<DataLogIndex, 'entries'> & {
     entries: PreviewEntry[];
-    complete: () => void;
+    complete: (options?: {
+        decodeNumbers?: boolean;
+        compact?: boolean;
+    }) => void;
 };
 
 // @public
@@ -208,6 +211,11 @@ export type IndexedEntry = CatalogEntry & {
     timestamps: Float64Array<ArrayBuffer>;
     payloadOffsets: Float64Array<ArrayBuffer>;
     payloadSizes: Uint32Array<ArrayBuffer>;
+    numbers?: Float64Array<ArrayBuffer> | undefined;
+    compact?: {
+        offsets: Uint32Array<ArrayBuffer>;
+        size: number | undefined;
+    } | undefined;
 };
 
 // @public

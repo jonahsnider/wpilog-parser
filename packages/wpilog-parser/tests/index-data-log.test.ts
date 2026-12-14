@@ -129,6 +129,48 @@ async function smallLog(): Promise<Uint8Array> {
 }
 
 describe('DataLogIndexer', () => {
+	test('decodes numeric runs and preserves variable payloads across reused IDs', async ({ expect }) => {
+		const bytes = await smallLog();
+		const indexer = new DataLogIndexer({ select: () => false });
+		indexer.scan(bytes);
+		const preview = indexer.end();
+		preview.complete({ decodeNumbers: true, compact: true });
+		const decoder = new DataLogIndexDecoder(preview);
+		const [first, float, raw, int] = preview.entries;
+		expect(decoder.decodeNumbers(first!)).toEqual(new Float64Array([1.25]));
+		expect(decoder.decodeNumbers(float!)).toEqual(new Float64Array([2.5]));
+		expect(decoder.decodeNumbers(int!)).toEqual(new Float64Array([Number(-9223372036854775807n)]));
+		expect(decoder.decode(raw!, 0)?.payload).toEqual(new Uint8Array(300).fill(42));
+		expect(decoder.decode(raw!, 1)?.payload).toEqual(new Uint8Array());
+	});
+
+	test('a short numeric payload preserves earlier records and exact int64 values', async ({ expect }) => {
+		const bytes = new Uint8Array([...(await smallLog()), 0, 1, 2, 12, 42, 43]);
+		const indexer = new DataLogIndexer({ select: () => false });
+		indexer.scan(bytes);
+		const preview = indexer.end();
+		preview.complete({ decodeNumbers: true, compact: true });
+		const decoder = new DataLogIndexDecoder(preview, options);
+		const int = preview.entries.at(-1)!;
+		expect(decoder.decodeNumbers(int)).toBeUndefined();
+		expect(decoder.decode(int, 0)?.payload).toBe(-9223372036854775807n);
+		expect(decoder.decode(int, 1)?.payload).toEqual(new Uint8Array([42, 43]));
+	});
+
+	test('compact indexes alone retain exact scalar records', async ({ expect }) => {
+		const bytes = await smallLog();
+		const indexer = new DataLogIndexer({ select: () => false });
+		indexer.scan(bytes);
+		const preview = indexer.end();
+		preview.complete({ compact: true });
+		const decoder = new DataLogIndexDecoder(preview);
+		const records = preview.entries.flatMap((entry) =>
+			Array.from({ length: entry.length }, (_, i) => decoder.decode(entry, i)!),
+		);
+		expect(byName(records)).toStrictEqual(byName(decodeAll(bytes)));
+		expect(decoder.decodeNumbers(preview.entries[0]!)).toEqual(new Float64Array([1.25]));
+	});
+
 	test('defers records across every possible split, including a reused ID', async ({ expect }) => {
 		const bytes = await smallLog();
 		const expected = byName(decodeAll(bytes));

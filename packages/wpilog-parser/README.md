@@ -101,6 +101,11 @@ index.complete();
 
 Schemas are always selected. Deferred entries have `length` zero until `complete()`, but their `recordCount`, `minTimestamp`, and `maxTimestamp` are available immediately. The bounds ignore negative timestamps. Keep the log bytes unchanged while indexing and decoding. Completing the index takes a second scan, so prefer `indexDataLog()` when you need every entry at once.
 
+For bulk numeric reads, use `index.complete({ decodeNumbers: true, compact: true })`. This affects only deferred entries.
+
+- `decodeNumbers` writes scalar numbers directly into `entry.numbers`. Read them with `decoder.decodeNumbers(entry)`. Skip this option if you need raw offsets, individual records, or exact 64-bit integers. Short payloads keep the whole entry on the regular decoding path.
+- `compact` stores remaining offsets in `entry.compact.offsets` when they fit in 32 bits and uses `entry.compact.size` for uniform sizes. Both decoder methods understand this layout. For direct access use `entry.compact?.offsets ?? entry.payloadOffsets` and `entry.compact?.size ?? entry.payloadSizes[i]`.
+
 ### Writing logs
 
 ```ts

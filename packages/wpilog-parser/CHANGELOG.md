@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.5.1...wpilog-parser-v4.6.0) (2026-12-14)
+
+
+### Features
+
+* **wpilog-parser:** index selected entries as log bytes arrive ([be5dabb](https://github.com/jonahsnider/wpilog-parser/commit/be5dabb20606daa48b87e715d4affbdb8fedc064))
+
 ## [4.5.1](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.5.0...wpilog-parser-v4.5.1) (2026-12-14)
 
 

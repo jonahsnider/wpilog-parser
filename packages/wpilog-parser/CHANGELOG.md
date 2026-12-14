@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.7.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.6.0...wpilog-parser-v4.7.0) (2026-12-14)
+
+
+### Features
+
+* **wpilog-parser:** decode deferred numbers and compact log indexes ([#136](https://github.com/jonahsnider/wpilog-parser/issues/136)) ([6d18717](https://github.com/jonahsnider/wpilog-parser/commit/6d187175505dbb752e26f6182baa44c3e147fe7c))
+
 ## [4.6.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.5.1...wpilog-parser-v4.6.0) (2026-12-14)
 
 

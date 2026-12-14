@@ -191,24 +191,26 @@ export class DataLogIndexDecoder {
 	decodeNumbers(entry: IndexedEntry): Float64Array<ArrayBuffer> | undefined {
 		const { length, payloadOffsets, payloadSizes } = entry;
 		const { view } = this;
+		// Integer offsets make bulk DataView reads faster in JavaScriptCore. Keep larger offsets intact.
+		const small = view.byteLength <= 0x7fff_ffff;
 		const values = new Float64Array(length);
 		switch (entry.type) {
 			case 'double':
 				for (let i = 0; i < length; i++) {
 					if (payloadSizes[i]! < 8) return undefined;
-					values[i] = view.getFloat64(payloadOffsets[i]!, true);
+					values[i] = view.getFloat64(small ? payloadOffsets[i]! | 0 : payloadOffsets[i]!, true);
 				}
 				return values;
 			case 'float':
 				for (let i = 0; i < length; i++) {
 					if (payloadSizes[i]! < 4) return undefined;
-					values[i] = view.getFloat32(payloadOffsets[i]!, true);
+					values[i] = view.getFloat32(small ? payloadOffsets[i]! | 0 : payloadOffsets[i]!, true);
 				}
 				return values;
 			case 'int64':
 				for (let i = 0; i < length; i++) {
 					if (payloadSizes[i]! < 8) return undefined;
-					const offset = payloadOffsets[i]!;
+					const offset = small ? payloadOffsets[i]! | 0 : payloadOffsets[i]!;
 					// One rounding of the exact sum, like converting the bigint
 					values[i] = view.getUint32(offset, true) + view.getInt32(offset + 4, true) * 2 ** 32;
 				}

@@ -27,6 +27,10 @@ export type IndexedEntry = CatalogEntry & {
 	payloadOffsets: Float64Array<ArrayBuffer>;
 	/** Size of each data record's payload in bytes. Only the first `length` are used. */
 	payloadSizes: Uint32Array<ArrayBuffer>;
+	/** When decoded during completion, values replace payload offsets and sizes. */
+	numbers?: Float64Array<ArrayBuffer> | undefined;
+	/** Compact offsets replace payloadOffsets. A constant size replaces payloadSizes when all sizes match. */
+	compact?: { offsets: Uint32Array<ArrayBuffer>; size: number | undefined } | undefined;
 };
 
 /** Where the records of a WPILOG file are, see {@link indexDataLog}. */
@@ -63,11 +67,16 @@ export type PreviewEntry = IndexedEntry & {
 /** A partial index whose deferred entries have length zero until complete() fills them in place. */
 export type DataLogPreview = Omit<DataLogIndex, 'entries'> & {
 	entries: PreviewEntry[];
-	/** Populate the deferred entries. The input bytes must remain unchanged until this returns. */
-	complete: () => void;
+	/**
+	 * Populate deferred entries once, keeping the input unchanged until this returns.
+	 * With `decodeNumbers`, valid scalar numbers are stored as doubles instead of indexing their payloads.
+	 * Use `decodeNumbers()` to read them. With `compact`, remaining entries use 32-bit offsets when possible
+	 * and share one size for uniform payloads. Both options leave selected entries unchanged.
+	 */
+	complete: (options?: { decodeNumbers?: boolean; compact?: boolean }) => void;
 };
 
-type ScanEntry = PreviewEntry & { selected: boolean };
+type ScanEntry = PreviewEntry & { selected: boolean; numericWidth: number; isDouble: boolean };
 type SelectEntry = (name: string, type: string) => boolean;
 
 const INITIAL_CAPACITY = 16;
@@ -86,6 +95,11 @@ function startEntry(
 		entryId,
 		name,
 		selected,
+		// Keep the same object shape through both passes and avoid comparing type strings per sample.
+		numbers: undefined,
+		compact: undefined,
+		isDouble: type === 'double',
+		numericWidth: type === 'double' || type === 'int64' ? 8 : type === 'float' ? 4 : 0,
 		recordCount: 0,
 		minTimestamp: Infinity,
 		maxTimestamp: -Infinity,
@@ -111,6 +125,25 @@ function grow(entry: IndexedEntry): void {
 	const payloadSizes = new Uint32Array(length * 2);
 	payloadSizes.set(entry.payloadSizes);
 	entry.payloadSizes = payloadSizes;
+}
+
+function appendCompact(
+	entry: ScanEntry,
+	compact: NonNullable<IndexedEntry['compact']>,
+	offset: number,
+	size: number,
+): void {
+	const { length } = entry;
+	compact.offsets[length] = offset;
+	if (!length) compact.size = size;
+	if (compact.size === size) return;
+	// Only allocate per-record sizes when the first different payload arrives.
+	if (compact.size !== undefined) {
+		entry.payloadSizes = new Uint32Array(entry.recordCount);
+		entry.payloadSizes.fill(compact.size, 0, length);
+		compact.size = undefined;
+	}
+	entry.payloadSizes[length] = size;
 }
 
 function indexControlRecord(
@@ -196,7 +229,7 @@ export class DataLogIndexer {
 			error,
 			bytesRead: offset,
 			truncated: !error && offset < bytes.length,
-			complete: () => {
+			complete: ({ decodeNumbers = false, compact = false } = {}) => {
 				if (complete) return;
 				complete = true;
 				let deferred = false;
@@ -204,6 +237,14 @@ export class DataLogIndexer {
 					if (entry.selected || !entry.recordCount) continue;
 					deferred = true;
 					entry.timestamps = new Float64Array(entry.recordCount);
+					if (decodeNumbers && entry.numericWidth) {
+						entry.numbers = new Float64Array(entry.recordCount);
+						continue;
+					}
+					if (compact && offset <= 0xffff_ffff) {
+						entry.compact = { offsets: new Uint32Array(entry.recordCount), size: undefined };
+						continue;
+					}
 					entry.payloadOffsets = new Float64Array(entry.recordCount);
 					entry.payloadSizes = new Uint32Array(entry.recordCount);
 				}
@@ -254,6 +295,8 @@ export class DataLogIndexer {
 					const timestamp = readTimestamp(view, payloadOffset - timestampLength, timestampLength);
 					if (!replay) {
 						entry.recordCount++;
+						// A single short record requires normal decoding for the whole entry.
+						if (payloadSize < entry.numericWidth) entry.numericWidth = 0;
 						if (timestamp >= 0) {
 							if (timestamp < entry.minTimestamp) entry.minTimestamp = timestamp;
 							if (timestamp > entry.maxTimestamp) entry.maxTimestamp = timestamp;
@@ -264,8 +307,18 @@ export class DataLogIndexer {
 						const { length } = entry;
 						if (!replay && length === entry.timestamps.length) grow(entry);
 						entry.timestamps[length] = timestamp;
-						entry.payloadOffsets[length] = payloadOffset;
-						entry.payloadSizes[length] = payloadSize;
+						if (entry.numbers) {
+							entry.numbers[length] = entry.isDouble
+								? view.getFloat64(payloadOffset, true)
+								: entry.numericWidth === 4
+									? view.getFloat32(payloadOffset, true)
+									: readInt64Number(view, payloadOffset);
+						} else if (entry.compact) {
+							appendCompact(entry, entry.compact, payloadOffset, payloadSize);
+						} else {
+							entry.payloadOffsets[length] = payloadOffset;
+							entry.payloadSizes[length] = payloadSize;
+						}
 						entry.length = length + 1;
 					}
 				} else if (this.strict) {
@@ -289,6 +342,11 @@ export function indexDataLog(input: DataLogInput, options: { strict?: boolean } 
 	indexer.scan(input instanceof Uint8Array ? input : new Uint8Array(input));
 	const { complete: _, ...index } = indexer.end();
 	return index;
+}
+
+// One rounding of the exact sum, like converting the bigint.
+function readInt64Number(view: DataView, offset: number): number {
+	return view.getUint32(offset, true) + view.getInt32(offset + 4, true) * 2 ** 32;
 }
 
 /** Decode an indexed log's entries in any order, reading schemas first. */
@@ -317,7 +375,10 @@ export class DataLogIndexDecoder {
 	 * types, and when a value is too short to read, so its records can be decoded one at a time with {@link DataLogIndexDecoder.decode}.
 	 */
 	decodeNumbers(entry: IndexedEntry): Float64Array<ArrayBuffer> | undefined {
-		const { length, payloadOffsets, payloadSizes } = entry;
+		if (entry.numbers) return entry.numbers;
+		if (entry.type !== 'double' && entry.type !== 'float' && entry.type !== 'int64') return undefined;
+		const { length, payloadSizes, compact } = entry;
+		const payloadOffsets = compact?.offsets ?? entry.payloadOffsets;
 		const { view } = this;
 		// Integer offsets make bulk DataView reads faster in JavaScriptCore. Keep larger offsets intact.
 		const small = view.byteLength <= 0x7fff_ffff;
@@ -325,42 +386,42 @@ export class DataLogIndexDecoder {
 		switch (entry.type) {
 			case 'double':
 				for (let i = 0; i < length; i++) {
-					if (payloadSizes[i]! < 8) return undefined;
+					if ((compact?.size ?? payloadSizes[i]!) < 8) return undefined;
 					values[i] = view.getFloat64(small ? payloadOffsets[i]! | 0 : payloadOffsets[i]!, true);
 				}
 				return values;
 			case 'float':
 				for (let i = 0; i < length; i++) {
-					if (payloadSizes[i]! < 4) return undefined;
+					if ((compact?.size ?? payloadSizes[i]!) < 4) return undefined;
 					values[i] = view.getFloat32(small ? payloadOffsets[i]! | 0 : payloadOffsets[i]!, true);
 				}
 				return values;
 			case 'int64':
 				for (let i = 0; i < length; i++) {
-					if (payloadSizes[i]! < 8) return undefined;
+					if ((compact?.size ?? payloadSizes[i]!) < 8) return undefined;
 					const offset = small ? payloadOffsets[i]! | 0 : payloadOffsets[i]!;
-					// One rounding of the exact sum, like converting the bigint
-					values[i] = view.getUint32(offset, true) + view.getInt32(offset + 4, true) * 2 ** 32;
+					values[i] = readInt64Number(view, offset);
 				}
 				return values;
-			default:
-				return undefined;
 		}
 	}
 
 	/**
 	 * Decode data record `index` of `entry`. Returns `undefined` for a struct or protobuf value whose schema was never
-	 * logged. Throws for an invalid value unless `invalidValues` is `'raw'`.
+	 * logged. For entries with `numbers`, use `decodeNumbers()` instead as raw offsets are unavailable.
+	 * Throws for an invalid value unless `invalidValues` is `'raw'`.
 	 */
 	decode(entry: IndexedEntry, index: number): DataRecord | undefined {
+		if (entry.numbers) throw new Error('Use decodeNumbers() for entries decoded during completion');
+		const compact = entry.compact;
 		// Only control records decode to anything else
 		return this.decoder.decodeEntryData(
 			entry,
 			entry.timestamps[index]!,
 			this.bytes,
 			this.view,
-			entry.payloadOffsets[index]!,
-			entry.payloadSizes[index]!,
+			(compact?.offsets ?? entry.payloadOffsets)[index]!,
+			compact?.size ?? entry.payloadSizes[index]!,
 		) as DataRecord | undefined;
 	}
 }

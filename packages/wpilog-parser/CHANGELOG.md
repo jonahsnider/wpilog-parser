@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.5.1](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.5.0...wpilog-parser-v4.5.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update dependency [@bomb](https://github.com/bomb).sh/tab to ^0.0.24 ([#134](https://github.com/jonahsnider/wpilog-parser/issues/134)) ([5d448bf](https://github.com/jonahsnider/wpilog-parser/commit/5d448bfde9319c378471d9c07148acca748c09e1))
+
+
+### Performance Improvements
+
+* speed up WPILOG catalog scans and CSV formatting ([58bc992](https://github.com/jonahsnider/wpilog-parser/commit/58bc992d9fac9f83455dc1f64a4fcff45ef6877f))
+* **wpilog-parser:** speed up bulk numeric decoding in JavaScriptCore ([7ab5cb7](https://github.com/jonahsnider/wpilog-parser/commit/7ab5cb7c58d5a97c780e1e356b8bed0cf8219e91))
+
 ## [4.5.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.4.1...wpilog-parser-v4.5.0) (2026-11-28)
 
 

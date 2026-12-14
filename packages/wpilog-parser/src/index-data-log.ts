@@ -5,7 +5,14 @@ import {
 	RecordDecoder,
 } from './decode-records.ts';
 import { diagnostics } from './diagnostics.ts';
-import { type DataLogInput, openDataLog, readControlRecordPayload, readTimestamp, readVarInt } from './read-records.ts';
+import {
+	type DataLogInput,
+	readControlRecordPayload,
+	readHeader,
+	readTimestamp,
+	readVarInt,
+	truncatedHeaderError,
+} from './read-records.ts';
 import { type CatalogEntry, ControlRecordType, type DataLogHeader, type DataRecord } from './types.ts';
 
 /** An entry of an indexed log, from its Start control record to its Finish control record, see {@link indexDataLog}. */
@@ -43,127 +50,248 @@ export type DataLogIndex = {
 	error: Error | undefined;
 };
 
+/** Records selected for immediate decoding, with counts and time bounds for the whole entry. */
+export type PreviewEntry = IndexedEntry & {
+	/** Total records, including those deferred until completion. */
+	recordCount: number;
+	/** Earliest nonnegative timestamp, or Infinity if none. */
+	minTimestamp: number;
+	/** Latest nonnegative timestamp, or -Infinity if none. */
+	maxTimestamp: number;
+};
+
+/** A partial index whose deferred entries have length zero until complete() fills them in place. */
+export type DataLogPreview = Omit<DataLogIndex, 'entries'> & {
+	entries: PreviewEntry[];
+	/** Populate the deferred entries. The input bytes must remain unchanged until this returns. */
+	complete: () => void;
+};
+
+type ScanEntry = PreviewEntry & { selected: boolean };
+type SelectEntry = (name: string, type: string) => boolean;
+
 const INITIAL_CAPACITY = 16;
 
-function startEntry(entryId: number, name: string, type: string, metadata: string): IndexedEntry {
+function startEntry(
+	entryId: number,
+	name: string,
+	type: string,
+	metadata: string,
+	select: SelectEntry | undefined,
+): ScanEntry {
+	name = normalizeEntryName(name);
+	const selected = !select || type === 'structschema' || type === PROTOBUF_SCHEMA_TYPE || select(name, type);
+	const capacity = selected ? INITIAL_CAPACITY : 0;
 	return {
 		entryId,
-		name: normalizeEntryName(name),
+		name,
+		selected,
+		recordCount: 0,
+		minTimestamp: Infinity,
+		maxTimestamp: -Infinity,
 		type,
 		metadata,
 		finished: false,
 		length: 0,
-		timestamps: new Float64Array(INITIAL_CAPACITY),
-		payloadOffsets: new Float64Array(INITIAL_CAPACITY),
-		payloadSizes: new Uint32Array(INITIAL_CAPACITY),
+		timestamps: new Float64Array(capacity),
+		payloadOffsets: new Float64Array(capacity),
+		payloadSizes: new Uint32Array(capacity),
 	};
 }
 
-function addRecord(entry: IndexedEntry, timestamp: number, payloadOffset: number, payloadSize: number): void {
+function grow(entry: IndexedEntry): void {
 	const { length } = entry;
-	if (length === entry.timestamps.length) {
-		const timestamps = new Float64Array(length * 2);
-		timestamps.set(entry.timestamps);
-		entry.timestamps = timestamps;
-		const payloadOffsets = new Float64Array(length * 2);
-		payloadOffsets.set(entry.payloadOffsets);
-		entry.payloadOffsets = payloadOffsets;
-		const payloadSizes = new Uint32Array(length * 2);
-		payloadSizes.set(entry.payloadSizes);
-		entry.payloadSizes = payloadSizes;
+
+	const timestamps = new Float64Array(length * 2);
+	timestamps.set(entry.timestamps);
+	entry.timestamps = timestamps;
+	const payloadOffsets = new Float64Array(length * 2);
+	payloadOffsets.set(entry.payloadOffsets);
+	entry.payloadOffsets = payloadOffsets;
+	const payloadSizes = new Uint32Array(length * 2);
+	payloadSizes.set(entry.payloadSizes);
+	entry.payloadSizes = payloadSizes;
+}
+
+function indexControlRecord(
+	bytes: Uint8Array,
+	entries: ScanEntry[],
+	open: (ScanEntry | undefined)[],
+	select: SelectEntry | undefined,
+): Error | undefined {
+	let payload;
+	try {
+		payload = readControlRecordPayload(bytes);
+	} catch (cause) {
+		return cause instanceof Error ? cause : new Error(String(cause));
 	}
-	entry.timestamps[length] = timestamp;
-	entry.payloadOffsets[length] = payloadOffset;
-	entry.payloadSizes[length] = payloadSize;
-	entry.length = length + 1;
+	switch (payload.controlRecordType) {
+		case ControlRecordType.Start: {
+			const entry = startEntry(payload.entryId, payload.entryName, payload.entryType, payload.entryMetadata, select);
+			entries.push(entry);
+			open[payload.entryId] = entry;
+			break;
+		}
+		case ControlRecordType.Finish: {
+			const entry = open[payload.entryId];
+			if (entry) {
+				entry.finished = true;
+				open[payload.entryId] = undefined;
+			}
+			break;
+		}
+		case ControlRecordType.SetMetadata: {
+			const entry = open[payload.entryId];
+			if (entry) entry.metadata = payload.entryMetadata;
+			break;
+		}
+	}
+	return undefined;
+}
+
+/** Scan successive prefixes of a WPILOG. Only selected entries and schemas need record storage on the first pass. */
+export class DataLogIndexer {
+	private readonly entries: ScanEntry[] = [];
+	private open: (ScanEntry | undefined)[] = [];
+	private readonly select: SelectEntry | undefined;
+	private readonly strict: boolean;
+	private header: DataLogHeader | undefined;
+	private error: Error | undefined;
+	private offset = 0;
+	private recordsOffset = 0;
+	private bytes: Uint8Array = new Uint8Array();
+	private ended = false;
+
+	constructor(options: { strict?: boolean; select?: (name: string, type: string) => boolean } = {}) {
+		this.select = options.select;
+		this.strict = options.strict ?? false;
+	}
+
+	/** Supply all bytes received so far, including the unchanged prefix from the previous call. */
+	scan(bytes: Uint8Array): void {
+		if (this.ended || bytes.length < this.bytes.length) throw new Error('Expected a growing log before end()');
+		this.bytes = bytes;
+		if (this.error) return;
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		if (!this.header) {
+			const opened = readHeader(bytes, view);
+			if (!opened) return;
+			this.header = opened.header;
+			this.offset = this.recordsOffset = opened.recordsOffset;
+		}
+		this.offset = this.scanRecords(view, this.offset, bytes.length, false);
+	}
+
+	/** End input. Throws for an incomplete file header. Call complete() after reading the selected entries. */
+	end(): DataLogPreview {
+		if (this.ended) throw new Error('Log index already ended');
+		const { header, bytes, entries, error, offset } = this;
+		if (!header) throw truncatedHeaderError(bytes.length);
+		this.ended = true;
+		let complete = false;
+		return {
+			header,
+			bytes,
+			entries,
+			error,
+			bytesRead: offset,
+			truncated: !error && offset < bytes.length,
+			complete: () => {
+				if (complete) return;
+				complete = true;
+				let deferred = false;
+				for (const entry of entries) {
+					if (entry.selected || !entry.recordCount) continue;
+					deferred = true;
+					entry.timestamps = new Float64Array(entry.recordCount);
+					entry.payloadOffsets = new Float64Array(entry.recordCount);
+					entry.payloadSizes = new Uint32Array(entry.recordCount);
+				}
+				if (deferred) {
+					this.open = [];
+					this.scanRecords(
+						new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+						this.recordsOffset,
+						offset,
+						true,
+					);
+				}
+			},
+		};
+	}
+
+	private scanRecords(view: DataView, offset: number, total: number, replay: boolean): number {
+		const { entries, open, bytes, select } = this;
+		let ordinal = 0;
+		while (offset < total) {
+			const bitfield = view.getUint8(offset);
+			const entryIdLength = 1 + (bitfield & 3);
+			const payloadSizeLength = 1 + ((bitfield >> 2) & 3);
+			const timestampLength = 1 + ((bitfield >> 4) & 7);
+			const payloadOffset = offset + 1 + entryIdLength + payloadSizeLength + timestampLength;
+			if (payloadOffset > total) break;
+			const entryId = readVarInt(view, offset + 1, entryIdLength);
+			const payloadSize = readVarInt(view, offset + 1 + entryIdLength, payloadSizeLength);
+			const end = payloadOffset + payloadSize;
+			if (end > total) break;
+			if (entryId === 0) {
+				if (replay) {
+					// Only replay validated records. Reuse the original entries even when IDs were recycled.
+					const kind = bytes[payloadOffset];
+					if (kind === ControlRecordType.Start) {
+						const entry = entries[ordinal++]!;
+						open[entry.entryId] = entry;
+					} else if (kind === ControlRecordType.Finish) {
+						open[view.getUint32(payloadOffset + 1, true)] = undefined;
+					}
+				} else {
+					this.error = indexControlRecord(bytes.subarray(payloadOffset, end), entries, open, select);
+					if (this.error) break;
+				}
+			} else {
+				const entry = open[entryId];
+				if (entry) {
+					const timestamp = readTimestamp(view, payloadOffset - timestampLength, timestampLength);
+					if (!replay) {
+						entry.recordCount++;
+						if (timestamp >= 0) {
+							if (timestamp < entry.minTimestamp) entry.minTimestamp = timestamp;
+							if (timestamp > entry.maxTimestamp) entry.maxTimestamp = timestamp;
+						}
+					}
+					if (entry.selected !== replay) {
+						// Only the first pass grows arrays. Deferred entries have their exact capacity.
+						const { length } = entry;
+						if (!replay && length === entry.timestamps.length) grow(entry);
+						entry.timestamps[length] = timestamp;
+						entry.payloadOffsets[length] = payloadOffset;
+						entry.payloadSizes[length] = payloadSize;
+						entry.length = length + 1;
+					}
+				} else if (this.strict) {
+					this.error = diagnostics.WPILOG_R0006({ entryId });
+					break;
+				}
+			}
+			offset = end;
+		}
+		return offset;
+	}
 }
 
 /**
- * Find where each entry's records are in a WPILOG buffer without decoding their values, so the values of only the
- * entries needed can be decoded, in any order, with {@link DataLogIndexDecoder}. Much faster than `parseDataLog`.
- *
- * Throws if the input isn't a WPILOG file. Indexing stops at a damaged record, see {@link DataLogIndex.error}. With
- * `strict`, a data record of an entry that wasn't started is damage, otherwise it's skipped.
+ * Index every entry without decoding its values. Use {@link DataLogIndexer} for incremental or selective reads.
+ * Throws for an invalid file header. Indexing stops at a damaged record, see {@link DataLogIndex.error}. With
+ * `strict`, a data record for an entry that was never started or already finished is damage.
  */
 export function indexDataLog(input: DataLogInput, options: { strict?: boolean } = {}): DataLogIndex {
-	const { bytes, view, header, recordsOffset } = openDataLog(input);
-	const entries: IndexedEntry[] = [];
-	// Started and not finished entries by entry ID
-	const open: (IndexedEntry | undefined)[] = [];
-	const total = bytes.byteLength;
-	let offset = recordsOffset;
-	let truncated = false;
-	let error: Error | undefined;
-
-	while (offset < total) {
-		const bitfield = view.getUint8(offset);
-		const entryIdLength = 1 + (bitfield & 0b11);
-		const payloadSizeLength = 1 + ((bitfield >> 2) & 0b11);
-		const timestampLength = 1 + ((bitfield >> 4) & 0b111);
-		const payloadOffset = offset + 1 + entryIdLength + payloadSizeLength + timestampLength;
-		if (payloadOffset > total) {
-			truncated = true;
-			break;
-		}
-		const entryId = readVarInt(view, offset + 1, entryIdLength);
-		const payloadSize = readVarInt(view, offset + 1 + entryIdLength, payloadSizeLength);
-		const end = payloadOffset + payloadSize;
-		if (end > total) {
-			truncated = true;
-			break;
-		}
-		const timestamp = readTimestamp(view, offset + 1 + entryIdLength + payloadSizeLength, timestampLength);
-
-		if (entryId === 0) {
-			let payload;
-			try {
-				payload = readControlRecordPayload(bytes.subarray(payloadOffset, end));
-			} catch (cause) {
-				error = cause instanceof Error ? cause : new Error(String(cause));
-				break;
-			}
-			switch (payload.controlRecordType) {
-				case ControlRecordType.Start: {
-					const entry = startEntry(payload.entryId, payload.entryName, payload.entryType, payload.entryMetadata);
-					entries.push(entry);
-					open[payload.entryId] = entry;
-					break;
-				}
-				case ControlRecordType.Finish: {
-					const entry = open[payload.entryId];
-					if (entry) {
-						entry.finished = true;
-						open[payload.entryId] = undefined;
-					}
-					break;
-				}
-				case ControlRecordType.SetMetadata: {
-					const entry = open[payload.entryId];
-					if (entry) {
-						entry.metadata = payload.entryMetadata;
-					}
-					break;
-				}
-			}
-		} else {
-			const entry = open[entryId];
-			if (entry) {
-				addRecord(entry, timestamp, payloadOffset, payloadSize);
-			} else if (options.strict) {
-				error = diagnostics.WPILOG_R0006({ entryId });
-				break;
-			}
-		}
-		offset = end;
-	}
-
-	return { header, bytes, entries, bytesRead: offset, truncated, error };
+	const indexer = new DataLogIndexer({ strict: options.strict ?? false });
+	indexer.scan(input instanceof Uint8Array ? input : new Uint8Array(input));
+	const { complete: _, ...index } = indexer.end();
+	return index;
 }
 
-/**
- * Decodes the values of an indexed log's entries, see {@link indexDataLog}. Struct and protobuf schemas are read from
- * the whole log first, so values logged before their schema decode too.
- */
+/** Decode an indexed log's entries in any order, reading schemas first. */
 export class DataLogIndexDecoder {
 	private readonly bytes: Uint8Array;
 	private readonly view: DataView;

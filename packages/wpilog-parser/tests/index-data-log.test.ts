@@ -3,6 +3,8 @@ import { describe, test } from 'vite-plus/test';
 import {
 	type DataRecord,
 	DataLogIndexDecoder,
+	DataLogIndexer,
+	DataLogWriter,
 	type DecodeRecordsOptions,
 	indexDataLog,
 	isDataRecord,
@@ -100,5 +102,76 @@ describe('indexDataLog', () => {
 		const whole = indexDataLog(bytes.subarray(0, index.bytesRead));
 		expect(whole.truncated).toBe(false);
 		expect(whole.bytesRead).toBe(index.bytesRead);
+	});
+});
+
+async function smallLog(): Promise<Uint8Array> {
+	const writer = new DataLogWriter({ extraHeader: 'WPILOG extra header: 🤖' });
+	const reused = writer.start('/first', 'double', 'old', 0);
+	writer.append(reused, 1.25, -2);
+	writer.setMetadata(reused, 'new metadata', 3);
+	writer.finish(reused, 4);
+	const float = writer.start('/float', 'float', '', 5);
+	writer.append(float, 2.5, 6);
+	const raw = writer.start('/raw', 'raw', '', 7);
+	writer.append(raw, new Uint8Array(300).fill(42), 8);
+	writer.close();
+	const first = new Uint8Array(await new Response(writer.readable).arrayBuffer());
+
+	// The new writer starts at ID 1 again, so appending its records reuses a finished entry ID.
+	const next = new DataLogWriter();
+	const int = next.start('/second', 'int64', '', 9);
+	next.append(int, -9223372036854775807n, 10);
+	next.close();
+	const second = new Uint8Array(await new Response(next.readable).arrayBuffer());
+	// End with an empty payload starting exactly at EOF for the raw entry.
+	return new Uint8Array([...first, ...second.subarray(12), 0, raw, 0, 11]);
+}
+
+describe('DataLogIndexer', () => {
+	test('defers records across every possible split, including a reused ID', async ({ expect }) => {
+		const bytes = await smallLog();
+		const expected = byName(decodeAll(bytes));
+		for (let cut = 0; cut <= bytes.length; cut++) {
+			const indexer = new DataLogIndexer({ ...options, select: (name) => name === '/first' });
+			indexer.scan(bytes.slice(0, cut));
+			indexer.scan(bytes);
+			const preview = indexer.end();
+			const decoder = new DataLogIndexDecoder(preview, options);
+			const [first, other] = preview.entries;
+			expect(first).toMatchObject({
+				metadata: 'new metadata',
+				finished: true,
+				length: 1,
+				minTimestamp: Infinity,
+				maxTimestamp: -Infinity,
+			});
+			expect(decoder.decodeNumbers(first!)).toEqual(new Float64Array([1.25]));
+			expect(other).toMatchObject({ recordCount: 1, length: 0, minTimestamp: 6, maxTimestamp: 6 });
+			preview.complete();
+			preview.complete();
+			expect(other!.timestamps.length).toBe(1);
+			const records = preview.entries.flatMap((entry) =>
+				Array.from({ length: entry.length }, (_, i) => decoder.decode(entry, i)!),
+			);
+			expect(byName(records)).toStrictEqual(expected);
+		}
+	});
+	test('stops both passes at damage and ignores incomplete tails', async ({ expect }) => {
+		const bytes = await smallLog();
+		for (const tail of [
+			[0, 250, 0, 1],
+			[0, 1, 8],
+		]) {
+			const indexer = new DataLogIndexer({ ...options, select: () => false });
+			const input = new Uint8Array([...bytes, ...tail]);
+			for (let i = 1; i <= input.length; i++) indexer.scan(input.subarray(0, i));
+			const index = indexer.end();
+			expect(index.bytesRead).toBe(bytes.length);
+			expect(index.truncated).toBe(tail.length === 3);
+			expect(Boolean(index.error)).toBe(tail.length === 4);
+			index.complete();
+			expect(index.entries.map((e) => e.length)).toEqual([1, 1, 2, 1]);
+		}
 	});
 });

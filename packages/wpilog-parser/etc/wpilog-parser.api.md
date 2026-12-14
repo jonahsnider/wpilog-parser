@@ -69,7 +69,23 @@ export class DataLogIndexDecoder {
 }
 
 // @public
+export class DataLogIndexer {
+    constructor(options?: {
+        strict?: boolean;
+        select?: (name: string, type: string) => boolean;
+    });
+    end(): DataLogPreview;
+    scan(bytes: Uint8Array): void;
+}
+
+// @public
 export type DataLogInput = Uint8Array | ArrayBuffer;
+
+// @public
+export type DataLogPreview = Omit<DataLogIndex, 'entries'> & {
+    entries: PreviewEntry[];
+    complete: () => void;
+};
 
 // @public
 export class DataLogStreamParser {
@@ -223,6 +239,13 @@ export function parseDataLog(input: DataLogInput, options?: DecodeRecordsOptions
 
 // @public
 export function parseStructSpecification(declaration: string): StructDeclaration[];
+
+// @public
+export type PreviewEntry = IndexedEntry & {
+    recordCount: number;
+    minTimestamp: number;
+    maxTimestamp: number;
+};
 
 export { ProtobufPayload }
 

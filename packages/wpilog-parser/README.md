@@ -74,6 +74,33 @@ Each started entry has an `IndexedEntry` with its name, type, latest metadata, a
 The decoder reads every struct and protobuf schema in the log before decoding any value, so values logged before their schemas decode too.
 Indexing stops at a damaged record and reports why in `error`, keeping the records before it. With `{ strict: true }`, a record of an entry that was never started is damage, like it is for `parseDataLog()`.
 
+### Reading selected entries first
+
+When you know which entries to show first, `DataLogIndexer` can scan the log as it arrives and defer allocating the other entries' record arrays. Pass the entire prefix received so far to each `scan()`. It resumes at the first incomplete record.
+
+```ts
+import { DataLogIndexer, DataLogIndexDecoder } from 'wpilog-parser';
+
+const indexer = new DataLogIndexer({ select: (name) => name === '/drive/speed' });
+const bytes = new Uint8Array(file.size);
+let received = 0;
+for await (const chunk of file.stream()) {
+	bytes.set(chunk, received);
+	received += chunk.length;
+	indexer.scan(bytes.subarray(0, received));
+}
+
+const index = indexer.end();
+const decoder = new DataLogIndexDecoder(index);
+const speed = index.entries.find((entry) => entry.name === '/drive/speed')!;
+console.log(decoder.decodeNumbers(speed));
+
+// Fill the other entries in place. The same decoder can read them now.
+index.complete();
+```
+
+Schemas are always selected. Deferred entries have `length` zero until `complete()`, but their `recordCount`, `minTimestamp`, and `maxTimestamp` are available immediately. The bounds ignore negative timestamps. Keep the log bytes unchanged while indexing and decoding. Completing the index takes a second scan, so prefer `indexDataLog()` when you need every entry at once.
+
 ### Writing logs
 
 ```ts

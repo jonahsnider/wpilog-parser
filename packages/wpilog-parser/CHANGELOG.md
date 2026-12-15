@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.8.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.7.0...wpilog-parser-v4.8.0) (2026-12-15)
+
+
+### Features
+
+* **wpilog-parser:** extract embedded vendor logs from the CLI and library ([58cd9d3](https://github.com/jonahsnider/wpilog-parser/commit/58cd9d3117cd950e2332647cfb2e9b88080e2d7c))
+
 ## [4.7.0](https://github.com/jonahsnider/wpilog-parser/compare/wpilog-parser-v4.6.0...wpilog-parser-v4.7.0) (2026-12-14)
 
 

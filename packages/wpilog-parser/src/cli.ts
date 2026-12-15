@@ -6,6 +6,15 @@ import { Diagnostic, formatDiagnostic } from 'nostics';
 import oscStatus from 'osc-status';
 import packageJson from '../package.json' with { type: 'json' };
 import { catalogFile, formatCatalog, selectCatalogFormat } from './cli/catalog.ts';
+import { extractVendorLogFiles } from './cli/extract-vendor-logs.ts';
+
+// Brocli only accepts a fixed number of positional arguments. Leave flags for it to validate.
+const extraPaths: string[] = [];
+const argSource = process.argv.filter((arg, index) => {
+	if (process.argv[2] !== 'extract-vendor-logs' || index <= 3 || arg.startsWith('-')) return true;
+	extraPaths.push(arg);
+	return false;
+});
 
 const completions = new RootCommand();
 
@@ -26,6 +35,18 @@ const commands = [
 			const entries = await catalogFile(options.file);
 			console.log(formatCatalog(entries, format));
 			oscStatus.done({ app: 'wpilog', message: `Cataloged ${entries.length} entries` });
+		},
+	}),
+	command({
+		name: 'extract-vendor-logs',
+		desc: 'Extract embedded vendor logs alongside each WPILOG file',
+		options: {
+			path: positional('path...').desc('One or more files, directories, or glob patterns').required(),
+		},
+		async handler({ path }) {
+			oscStatus.working({ app: 'wpilog', message: 'Extracting vendor logs' });
+			await extractVendorLogFiles([path, ...extraPaths]);
+			oscStatus.done({ app: 'wpilog', message: 'Finished extracting vendor logs' });
 		},
 	}),
 	command({
@@ -60,6 +81,7 @@ if (process.argv[2] === 'complete' && process.argv[3] === '--') {
 	completions.parse(process.argv.slice(4));
 } else {
 	await run(commands, {
+		argSource,
 		name: 'wpilog',
 		description: packageJson.description,
 		version: packageJson.version,

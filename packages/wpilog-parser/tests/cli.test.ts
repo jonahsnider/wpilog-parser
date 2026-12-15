@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtemp, mkdtempDisposable, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { describe, test } from 'vite-plus/test';
 import packageJson from '../package.json' with { type: 'json' };
 import { formatCatalog, selectCatalogFormat } from '../src/cli/catalog.ts';
+import { DataLogWriter } from '../src/data-log-writer.ts';
 
 const ENTRIES = [
 	{ entryId: 1, name: '/Robot/Pose', type: 'struct:Pose2d', metadata: '' },
@@ -17,7 +18,7 @@ const runNode = promisify(execFile);
 const CLI_PATH = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 
 describe('CLI', () => {
-	test.for([[], ['--help'], ['catalog', '--help'], ['complete', '--help']])(
+	test.for([[], ['--help'], ['catalog', '--help'], ['extract-vendor-logs', '--help'], ['complete', '--help']])(
 		'shows help for %j without running the command',
 		async (args, { expect }) => {
 			const { stdout, stderr } = await runNode(process.execPath, [CLI_PATH, ...args]);
@@ -77,6 +78,52 @@ describe('CLI', () => {
 		} finally {
 			await rm(directory, { recursive: true, force: true });
 		}
+	});
+});
+
+describe('extract-vendor-logs', () => {
+	test('preserves interleaved bytes and existing files across overlapping inputs', async ({ expect }) => {
+		await using directory = await mkdtempDisposable(join(tmpdir(), 'wpilog-cli-'));
+		const writer = new DataLogWriter();
+		const first = writer.start('one', 'log:hoot');
+		const second = writer.start('two', 'log:hoot');
+		writer.append(first, Uint8Array.of(0, 255));
+		writer.append(second, Uint8Array.of(42));
+		writer.append(writer.start('other', 'raw'), Uint8Array.of(7));
+		writer.append(first, Uint8Array.of(3));
+		writer.finish(first);
+		writer.close();
+		const file = join(directory.path, 'test.wpilog');
+		await writeFile(file, writer.readable);
+		await writeFile(join(directory.path, 'test.hoot'), 'existing');
+		await runNode(process.execPath, [CLI_PATH, 'extract-vendor-logs', directory.path, file]);
+		expect(await readdir(directory.path)).toHaveLength(4);
+		expect(await readFile(join(directory.path, 'test.hoot'), 'utf8')).toBe('existing');
+		expect(await readFile(join(directory.path, 'test_1.hoot'))).toEqual(Buffer.from([0, 255, 3]));
+		expect(await readFile(join(directory.path, 'test_2.hoot'))).toEqual(Buffer.from([42]));
+	});
+
+	test('expands globs and extracts compressed logs', async ({ expect }) => {
+		await using directory = await mkdtempDisposable(join(tmpdir(), 'wpilog-cli-'));
+		const writer = new DataLogWriter();
+		const payload = Buffer.from([0, 255, 3]);
+		writer.append(writer.start('CTRE', 'log:hoot'), payload);
+		writer.close();
+		const compressed = execFileSync('xz', ['--stdout'], { input: await new Response(writer.readable).bytes() });
+		await writeFile(join(directory.path, 'match.wpilogxz'), compressed);
+		const empty = new DataLogWriter();
+		empty.close();
+		const file = join(directory.path, 'empty.wpilog');
+		await writeFile(file, empty.readable);
+		const { stdout, stderr } = await runNode(process.execPath, [
+			CLI_PATH,
+			'extract-vendor-logs',
+			file,
+			join(directory.path, '*.wpilogxz'),
+		]);
+		expect(stderr).toBe('');
+		expect(stdout).toContain('No embedded vendor logs');
+		expect(await readFile(join(directory.path, 'match.hoot'))).toEqual(payload);
 	});
 });
 

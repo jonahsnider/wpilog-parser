@@ -29,6 +29,7 @@ export {
 	type ProtobufValue,
 } from './types.ts';
 export { catalogEntries, type CatalogEntry } from './catalog.ts';
+export { extractVendorLogs, type VendorLog } from './extract-vendor-logs.ts';
 export { parseStructSpecification } from './struct/parse-struct.ts';
 export {
 	type StructDeclaration,

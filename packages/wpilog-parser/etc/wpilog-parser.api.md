@@ -194,6 +194,9 @@ export type DecodeRecordsOptions = {
 export type EnumSpecification = Map<string, bigint>;
 
 // @public
+export function extractVendorLogs(records: Iterable<ReadRecord>): VendorLog[];
+
+// @public
 export type FinishControlRecord = {
     controlRecordType: typeof ControlRecordType.Finish;
     entryId: number;
@@ -340,6 +343,13 @@ export type StructSpecification = StructDeclaration[];
 
 // @public (undocumented)
 export type StructTypeName = string;
+
+// @public
+export type VendorLog = {
+    name: string;
+    extension: string;
+    chunks: Uint8Array[];
+};
 
 // (No @packageDocumentation comment for this package)
 

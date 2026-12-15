@@ -141,6 +141,20 @@ writer.close();
 const bytes = new Uint8Array(await new Response(writer.readable).arrayBuffer());
 ```
 
+### Extract embedded vendor logs
+
+`extractVendorLogs()` returns one log per `log:<extension>` entry. Pass uncompressed WPILOG bytes to `readRecords()`.
+
+```ts
+import { extractVendorLogs, readRecords } from 'wpilog-parser';
+
+for (const { name, extension, chunks } of extractVendorLogs(readRecords(bytes))) {
+	console.log(name, extension, chunks.length);
+}
+```
+
+`chunks` contains the raw bytes in file order. Each chunk shares memory with the input, so editing a chunk also changes the input.
+
 A summary of the full API is available in [wpilog-parser.api.md](https://github.com/jonahsnider/wpilog-parser/blob/main/packages/wpilog-parser/etc/wpilog-parser.api.md).
 
 ## CLI
@@ -156,6 +170,17 @@ The default output is [TOON](https://toonformat.dev). JSON, JSONL/NDJSON, and CS
 ```sh
 npx wpilog-parser catalog ./example.wpilog --json
 ```
+
+Extract embedded vendor logs from one or more files, directories, or glob patterns.
+
+```sh
+npx wpilog-parser extract-vendor-logs ./example.wpilog
+npx wpilog-parser extract-vendor-logs ./logs './practice/*.wpilogxz'
+```
+
+For each directory, the CLI reads `.wpilog` and `.wpilogxz` files and skips subdirectories.
+
+The CLI saves each vendor log beside its source file. For example, it writes a `log:hoot` entry from `example.wpilog` to `example.hoot`. If that file exists, the CLI tries `example_1.hoot`, `example_2.hoot`, and so on.
 
 `wpilog` includes shell completions via `wpilog complete`:
 

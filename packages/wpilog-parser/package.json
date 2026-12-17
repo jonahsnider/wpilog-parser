@@ -51,7 +51,7 @@
 		"xz-decompress": "^0.2.3"
 	},
 	"devDependencies": {
-		"@microsoft/api-extractor": "7.61.0",
+		"@microsoft/api-extractor": "7.61.1",
 		"vite-plus": "catalog:",
 		"vitest": "catalog:"
 	},
